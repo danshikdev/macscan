@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# macscan — simple CLI scanner → PDF for macOS (uses SANE + img2pdf)
+# https://github.com/danshikdev/macscan
+
+set -euo pipefail
+
+VERSION="0.1.0"
+
+MODE="Color"
+RESOLUTION=300
+PAGES=1
+OUTPUT=""
+DEVICE=""
+LIST_ONLY=0
+
+usage() {
+  cat <<EOF
+macscan v${VERSION} — scan documents to PDF from the terminal (macOS)
+
+USAGE:
+  macscan [options]
+
+OPTIONS:
+  -o FILE      Output PDF path (default: ~/Desktop/scan_YYYYMMDD_HHMMSS.pdf)
+  -m MODE      Color | Gray | Lineart              (default: Color)
+  -r DPI       Resolution: 75, 150, 300, 600       (default: 300)
+  -p N         Number of pages (multi-page PDF)    (default: 1)
+  -d DEVICE    SANE device id (see -l)             (default: first found)
+  -l           List available scanners and exit
+  -h           Show this help
+  -v           Show version
+
+EXAMPLES:
+  macscan                               # one color page, 300 dpi, to Desktop
+  macscan -m Gray -r 200 -o report.pdf  # grayscale, 200 dpi
+  macscan -p 5                          # 5-page PDF, prompts between pages
+
+REQUIREMENTS:
+  brew install sane-backends img2pdf
+
+EOF
+}
+
+die() { echo "macscan: $*" >&2; exit 1; }
+
+check_deps() {
+  command -v scanimage >/dev/null 2>&1 || die "scanimage not found. Run: brew install sane-backends"
+  command -v img2pdf   >/dev/null 2>&1 || die "img2pdf not found. Run: brew install img2pdf"
+}
+
+while getopts ":o:m:r:p:d:lhv" opt; do
+  case $opt in
+    o) OUTPUT="$OPTARG" ;;
+    m) MODE="$OPTARG" ;;
+    r) RESOLUTION="$OPTARG" ;;
+    p) PAGES="$OPTARG" ;;
+    d) DEVICE="$OPTARG" ;;
+    l) LIST_ONLY=1 ;;
+    h) usage; exit 0 ;;
+    v) echo "macscan ${VERSION}"; exit 0 ;;
+    \?) die "unknown option: -$OPTARG (try -h)" ;;
+    :)  die "option -$OPTARG requires an argument" ;;
+  esac
+done
+
+check_deps
+
+if [[ $LIST_ONLY -eq 1 ]]; then
+  scanimage -L
+  exit 0
+fi
+
+if [[ -z "$DEVICE" ]]; then
+  DEVICE=$(scanimage -L 2>/dev/null | head -1 | sed -n "s/^device \`\([^']*\)'.*/\1/p")
+  [[ -n "$DEVICE" ]] || die "no scanner found. Connect & power on the device, then try again."
+fi
+
+if [[ -z "$OUTPUT" ]]; then
+  OUTPUT="$HOME/Desktop/scan_$(date +%Y%m%d_%H%M%S).pdf"
+fi
+
+case "$PAGES" in
+  ''|*[!0-9]*) die "-p must be a positive integer" ;;
+esac
+[[ "$PAGES" -ge 1 ]] || die "-p must be >= 1"
+
+TMPDIR=$(mktemp -d -t macscan.XXXXXX)
+trap 'rm -rf "$TMPDIR"' EXIT
+
+echo "Scanner: $DEVICE"
+echo "Mode:    $MODE @ ${RESOLUTION}dpi"
+echo "Pages:   $PAGES"
+echo "Output:  $OUTPUT"
+echo
+
+for ((i=1; i<=PAGES; i++)); do
+  if [[ "$PAGES" -gt 1 && "$i" -gt 1 ]]; then
+    read -r -p "Place page $i on the scanner, then press Enter (q to stop)... " ans
+    [[ "$ans" == "q" ]] && { PAGES=$((i-1)); break; }
+  fi
+  echo "Scanning page $i/$PAGES..."
+  scanimage -d "$DEVICE" --format=jpeg --mode="$MODE" --resolution="$RESOLUTION" \
+    -o "$TMPDIR/page_$(printf '%03d' $i).jpg"
+done
+
+echo "Building PDF..."
+img2pdf "$TMPDIR"/page_*.jpg -o "$OUTPUT"
+
+SIZE=$(ls -lh "$OUTPUT" | awk '{print $5}')
+echo "Done: $OUTPUT ($SIZE)"
